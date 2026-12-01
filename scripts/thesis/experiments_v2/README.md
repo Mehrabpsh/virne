@@ -1,5 +1,8 @@
 # Thesis Experiment Framework v2
 
+For per-SFC continuous-outage thresholds, live-only two-clause payment, and the
+new seven-method example, see [outage timeout evaluation](../../../docs/outage_timeout_evaluation.md).
+
 This is experiment engineering around Virne's shared analytic availability, shortfall,
 and objective definitions. Optional heterogeneous reliability and scaled observations
 are described below. All supplied numeric values

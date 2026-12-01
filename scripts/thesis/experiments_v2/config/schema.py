@@ -95,7 +95,7 @@ def validate(data):
     require(data['runtime'].get('device') in ('auto','cpu','cuda'),'runtime.device must be auto/cpu/cuda')
     positive(data['runtime'].get('threads'),'runtime.threads',True)
     require(isinstance(data['runtime'].get('results_root'),str),'runtime.results_root is required')
-    keys(data['environment'],['substrate','workload','resources','reliability','sla'],'environment')
+    keys(data['environment'],['substrate','workload','resources','reliability','sla','outage_timeout'],'environment')
     for name in ('substrate','workload','resources','reliability','sla'):
         require(name in data['environment'],f'Missing environment.{name}')
     keys(data['protocol'],['training','evaluation'],'protocol')
@@ -111,6 +111,9 @@ def validate(data):
     from virne.reliability.live_failures import validate_settings
     try:validate_settings(evaluation.get('live_failures',{}))
     except (ValueError,TypeError) as exc:raise ConfigError(str(exc)) from exc
+    from virne.reliability.outage_timeout import validate_settings as validate_timeout
+    try:validate_timeout(data['environment'].get('outage_timeout',{}))
+    except (ValueError,TypeError) as exc:raise ConfigError(str(exc)) from exc
     keys(data['learning_defaults'],['batch_size','target_steps','repeat_times','network','learning_rate'],'learning_defaults')
     require(isinstance(data['methods'],dict) and bool(data['methods']),'methods must be a nonempty mapping')
     for name,method in data['methods'].items():
@@ -121,13 +124,17 @@ def validate(data):
         require(isinstance(method.get('solver'),str),f'{name}.solver is required')
         require(method.get('kind','auto') in ('auto','learned','heuristic'),f'{name}: invalid kind')
     require(isinstance(data['metrics'],list) and bool(data['metrics']) and len(set(data['metrics']))==len(data['metrics']),'metrics must be a nonempty unique list')
-    keys(data['reporting'],['plots','formats','generate_markdown_report','assessment_beta','sla_economic_beta'],'reporting')
+    keys(data['reporting'],['plots','formats','generate_markdown_report','assessment_beta','sla_economic_beta',
+                            'outage_timeout_penalty_fraction'],'reporting')
     for flag in ('plots','generate_markdown_report'):
         require(isinstance(data['reporting'].get(flag),bool),f'reporting.{flag} must be boolean')
     formats=data['reporting'].get('formats')
     require(isinstance(formats,list) and bool(formats) and set(formats)<= {'png','pdf'},'reporting.formats must contain png/pdf')
     positive(data['reporting'].get('assessment_beta'),'reporting.assessment_beta')
     positive(data['reporting'].get('sla_economic_beta',data['reporting']['assessment_beta']),'reporting.sla_economic_beta')
+    penalty=data['reporting'].get('outage_timeout_penalty_fraction',0.05)
+    require(not isinstance(penalty,bool) and isinstance(penalty,(int,float)) and math.isfinite(penalty)
+            and 0<=penalty<=1,'reporting.outage_timeout_penalty_fraction must be between zero and one')
     calibration=data.get('calibration',{})
     keys(calibration,['methods','seeds','requests','search_space','criteria','beta_suggestion','adopt_beta_for',
                       'reliability_scenarios','require_qualified'],'calibration')

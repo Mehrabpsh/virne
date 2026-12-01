@@ -276,5 +276,16 @@ def test_trained_policy_is_frozen_in_live_evaluation(tmp_path, method,actor_dtyp
         predicted = json.loads((result / 'predicted_service_summary.json').read_text())
         assert predicted['arrivals'] == 6
         assert len(pd.read_csv(result / 'predicted_services.csv')) == 6
+        assert json.loads((root / 'sla_economics.json').read_text())['sla_timeout_adjusted_time_r2c_ratio'] is None
+        timeout_root = tmp_path / 'standalone_timeout'
+        timeout_result = evaluate(saved / 'config.yaml', saved / 'models/model.pkl', timeout_root, 103,
+                                  outage_timeout={'enabled': True, 'thresholds': [.1], 'probabilities': [1.]})
+        timeout_proof = json.loads((timeout_root / 'frozen_policy_verification.json').read_text())
+        assert timeout_proof['policy_sha256_before'] == timeout_proof['policy_sha256_after']
+        assert timeout_proof['optimizer_updates'] == 0
+        payment = json.loads((timeout_root / 'sla_economics.json').read_text())
+        assert payment['outage_timeout_count'] is not None
+        assert 'sla_timeout_adjusted_time_r2c_ratio' in payment
+        assert set(pd.read_csv(timeout_result / 'observed_services.csv').outage_timeout_threshold) == {.1}
         with pytest.raises(FileExistsError):
             evaluate(saved / 'config.yaml', saved / 'models/model.pkl', root, 103)

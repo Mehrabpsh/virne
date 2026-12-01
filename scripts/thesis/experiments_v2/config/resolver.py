@@ -16,6 +16,12 @@ def resolve(path, sets=(), virne_sets=(), subset=None, *, document=None):
     try:data=yaml.safe_load(original)
     except yaml.YAMLError as exc:raise ConfigError(f'Invalid experiment YAML: {path}: {exc}') from exc
     data=dealias(document if document is not None else data)
+    environment=data.get('environment',{}) if isinstance(data,dict) else {}
+    if isinstance(environment,dict):
+        from virne.reliability.outage_timeout import DEFAULTS
+        environment.setdefault('outage_timeout',{})
+        if isinstance(environment['outage_timeout'],dict):
+            for key,value in DEFAULTS.items():environment['outage_timeout'].setdefault(key,copy.deepcopy(value))
     # Materialize compatible defaults before dotted overrides are applied.
     protocol=data.get('protocol',{}) if isinstance(data,dict) else {}
     training=protocol.get('training',{}) if isinstance(protocol,dict) else {}
@@ -34,6 +40,7 @@ def resolve(path, sets=(), virne_sets=(), subset=None, *, document=None):
     reporting=data.get('reporting',{}) if isinstance(data,dict) else {}
     if isinstance(reporting,dict):
         reporting.setdefault('sla_economic_beta',reporting.get('assessment_beta'))
+        reporting.setdefault('outage_timeout_penalty_fraction',0.05)
     overrides=parse_assignments(sets);raw=parse_assignments(virne_sets)
     for key,value in overrides:set_path(data,key,value)
     validate(data)
@@ -62,10 +69,13 @@ def resolve(path, sets=(), virne_sets=(), subset=None, *, document=None):
     expected_contract=environment_contract(expected)
     method_common=copy.deepcopy(common)
     for key,value in raw:
-        if under(key,('p_net_setting','v_sim_setting','reliability','sla')):put(method_common,key,value)
+        if under(key,('p_net_setting','v_sim_setting','reliability','sla','outage_timeout')):put(method_common,key,value)
     methods={};warnings=[]
     if unmeasured_live_metrics:
         warnings.append('Live failure evaluation disabled: configured observed outage metrics remain unmeasured/null; only failure-free evaluation runs.')
+    if data['environment']['outage_timeout']['enabled']:
+        warnings.append('Outage thresholds and per-episode payment penalty are explicit provisional contract assumptions; '
+                        'timeout measurements and combined payment are available only in live failure evaluation.')
     from virne.reliability.diagnostics import configured_upper_bound
     bound=configured_upper_bound(expected_contract['reliability'],expected_contract['v_sim_setting']['v_net_size']['low'])
     impossible=[level for level in expected_contract['sla']['levels'] if level>bound]
@@ -101,7 +111,7 @@ def resolve(path, sets=(), virne_sets=(), subset=None, *, document=None):
         before_contract=environment_contract(common)
         if expected_contract!=before_contract:
             for key,value in raw:
-                if under(key,('p_net_setting','v_sim_setting','reliability','sla')):
+                if under(key,('p_net_setting','v_sim_setting','reliability','sla','outage_timeout')):
                     changes.append({'path':key,'calibrated':get_path(common,key),'runtime':value,'source':'raw global Virne override; calibrated environment changed'})
     if changes:warnings.append('CALIBRATED PARAMETER OVERRIDDEN: '+str(changes))
     result={'schema_version':2,'source_config':str(path),'experiment':data,'resolved_environment':expected_contract,

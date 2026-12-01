@@ -14,6 +14,7 @@ def collect(bundle,resolved,manifest):
         if row.get('evaluation_mode')=='failure_free':
             measured.update({metric:None for metric in LIVE_METRICS})
             measured.update(live_failures_enabled=False,failure_trace_sha256=None)
-        measured.update(assess_job(bundle,row,economic_beta)[0])
+        measured.update(assess_job(bundle,row,economic_beta,
+                        resolved['experiment']['reporting'].get('outage_timeout_penalty_fraction',0.05))[0])
         rows.append(measured)
     return rows

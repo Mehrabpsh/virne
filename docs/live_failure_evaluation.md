@@ -1,5 +1,8 @@
 # Live failure/repair evaluation (approach 2)
 
+Optional per-SFC continuous-outage thresholds and two-clause economic assessment
+are documented in [outage timeout evaluation](outage_timeout_evaluation.md).
+
 This implements live chronological failures during frozen-policy evaluation.
 There is no separate failure-replay experiment. Existing analytic availability,
 training rewards, observation dimensions, resource accounting and candidate

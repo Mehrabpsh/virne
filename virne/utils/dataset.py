@@ -214,6 +214,7 @@ def get_v_nets_dataset_dir_from_setting(
     if seed is not None:
         v_nets_dataset_middir += f'-seed_{seed}'
     v_nets_dataset_middir += _provider_identity(v_sim_setting, 'sla')
+    v_nets_dataset_middir += _provider_identity(v_sim_setting, 'outage_timeout')
     v_nets_dataset_dir = os.path.join(v_nets_dataset_dir, v_nets_dataset_middir)
     return v_nets_dataset_dir
 

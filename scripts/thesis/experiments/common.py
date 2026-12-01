@@ -213,6 +213,8 @@ def collect_row(row, bundle, *, assessment_beta=None, assessment_mode=None):
     for idx,r in arrivals.iterrows():
         req=expected[r.v_net_id].graph['availability_requirement']
         arrivals.loc[idx,'availability_requirement']=req
+        if 'outage_timeout_threshold' in expected[r.v_net_id].graph:
+            arrivals.loc[idx,'outage_timeout_threshold']=expected[r.v_net_id].graph['outage_timeout_threshold']
         success=str(r.result).lower()=='true'
         if success:
             solution={k:ast.literal_eval(r[k]) for k in ('node_slots','link_paths')}
@@ -289,14 +291,22 @@ def collect_row(row, bundle, *, assessment_beta=None, assessment_mode=None):
             for field in ('downtime','interruptions'):
                 if not np.isclose(observed.loc[key,field],service[field],rtol=1e-10,atol=1e-10):
                     raise ValueError('Observed per-service accounting differs: '+field)
+            if process.timeout_enabled:
+                for field in ('outage_timeout_threshold','max_continuous_downtime','outage_timeout_count'):
+                    value=service[field]
+                    stored=observed.loc[key,field]
+                    if not (pd.isna(stored) if value is None else np.isclose(stored,value,rtol=1e-10,atol=1e-10)):
+                        raise ValueError('Observed per-service timeout accounting differs: '+field)
+                if json.loads(observed.loc[key,'outage_intervals'])!=service['outage_intervals']:
+                    raise ValueError('Observed per-service outage intervals differ')
         from virne.reliability.live_failures import LIVE_METRICS
         for key in LIVE_METRICS:
             value=regenerated[key]
             if value is None:
                 if raw.get(key) is not None:raise ValueError('Invalid missing conditional live metric: '+key)
-            elif not np.isclose(value,raw[key],rtol=1e-10,atol=1e-10):
+            elif not np.isclose(value,raw.get(key,np.nan),rtol=1e-10,atol=1e-10):
                 raise ValueError('Live service-time accounting mismatch: '+key)
-        metrics.update({key:raw[key] for key in LIVE_METRICS})
+        metrics.update({key:raw.get(key) for key in LIVE_METRICS})
         metrics.update(live_failures_enabled=True,failure_trace_sha256=process.trace_hash,
                        observed_class_metrics_json=json.dumps(raw['observed_class_metrics'],sort_keys=True))
     metrics.update(row)

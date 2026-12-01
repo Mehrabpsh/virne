@@ -12,6 +12,7 @@ from pathlib import Path
 
 import networkx as nx
 import numpy as np
+from .outage_timeout import THRESHOLD, TIMEOUT_METRICS, assign_thresholds, episode_statistics
 
 OPERATIONAL = '_live_operational'
 LIVE_METRICS = (
@@ -20,6 +21,7 @@ LIVE_METRICS = (
     'total_service_downtime', 'interrupted_service_fraction',
     'service_downtime_p95', 'component_failure_count', 'component_repair_count',
     'requested_service_time', 'admitted_service_time', 'fulfilled_service_time',
+    *TIMEOUT_METRICS,
 )
 
 
@@ -90,6 +92,10 @@ class LiveFailureProcess:
         requests = copy.deepcopy(simulator.v_nets)
         DiscreteRequestSLAModel(config.sla).assign(requests, seed=int(seed))
         self.requirements = {int(v.id): float(v.graph['availability_requirement']) for v in requests}
+        timeout = config.get('outage_timeout', {})
+        assign_thresholds(requests, timeout, seed)
+        self.timeout_enabled = timeout.get('enabled', False)
+        self.thresholds = {int(v.id): v.graph.get(THRESHOLD) if self.timeout_enabled else None for v in requests}
         self.p_net = p_net
         self.time = 0.0
         self.horizon = max(float(v.arrival_time + v.lifetime) for v in requests)
@@ -182,9 +188,21 @@ class LiveFailureProcess:
                 self._set_state(event['component'], event['up'])
                 self.event_index += 1
             for key, s in self.active.items():
-                if before[key] and not self._service_up(s) and moment < s['arrival_time'] + s['lifetime']:
+                after = self._service_up(s)
+                if before[key] and not after and moment < s['arrival_time'] + s['lifetime']:
                     s['interruptions'] += 1
+                    s['_outage_start'] = moment
+                elif not before[key] and after:
+                    self._close_outage(s, moment)
         self._integrate(until)
+
+    @staticmethod
+    def _close_outage(service, until):
+        start = service['_outage_start']
+        if start is not None:
+            if until > start:
+                service['outage_intervals'].append([start, until])
+            service['_outage_start'] = None
 
     def arrival(self, v_net, solution):
         if not math.isclose(self.time, float(v_net.arrival_time), rel_tol=0, abs_tol=1e-12):
@@ -201,7 +219,9 @@ class LiveFailureProcess:
         service = {'v_net_id': key, 'arrival_time': float(v_net.arrival_time),
                    'lifetime': float(v_net.lifetime), 'accepted': accepted,
                    'availability_requirement': self.requirements[key], 'downtime': 0.0,
-                   'interruptions': 0, 'completed': False, '_nodes': nodes, '_links': list(links.values())}
+                   'interruptions': 0, 'completed': False, '_nodes': nodes, '_links': list(links.values()),
+                   THRESHOLD: self.thresholds[key], 'outage_intervals': [], '_outage_start': None,
+                   'max_continuous_downtime': None, 'outage_timeout_count': None}
         self.services[key] = service
         if accepted:
             self.active[key] = service
@@ -215,6 +235,13 @@ class LiveFailureProcess:
             raise ValueError('Departure does not match the original service lifetime')
         if service['completed']:
             raise ValueError('Duplicate service departure')
+        self._close_outage(service, self.time)
+        if service['accepted']:
+            stats = episode_statistics(service['outage_intervals'], service['arrival_time'],
+                                       service['lifetime'], service[THRESHOLD])
+            if not math.isclose(stats.pop('downtime'), service['downtime'], rel_tol=1e-10, abs_tol=1e-10):
+                raise ValueError('Outage episodes disagree with integrated downtime')
+            service.update(stats)
         self.active.pop(key, None)
         service['completed'] = True
         lifetime = service['lifetime']
@@ -247,6 +274,12 @@ class LiveFailureProcess:
             'service_downtime_p95': float(np.quantile([s['downtime'] for s in accepted], .95)) if accepted else None,
             'component_failure_count': sum(not e['up'] for e in processed),
             'component_repair_count': sum(e['up'] for e in processed),
+            'outage_timeout_enabled': self.timeout_enabled,
+            'outage_timeout_count': sum(s['outage_timeout_count'] for s in accepted) if self.timeout_enabled else None,
+            'outage_timeout_service_fraction': (sum(s['outage_timeout_count'] > 0 for s in accepted) / len(accepted)
+                                                if self.timeout_enabled and accepted else None),
+            'outage_timeout_compliance_all_arrivals': (sum(s['outage_timeout_count'] == 0 for s in accepted) / len(self.services)
+                                                      if self.timeout_enabled and self.services else None),
             'observed_class_metrics': self._class_metrics(),
         }
 
@@ -270,6 +303,8 @@ class LiveFailureProcess:
             'trace_sha256': self.trace_hash, 'components': self.components,
             'events': self.events, 'horizon': self.horizon}) + '\n')
         services = [{k: v for k, v in s.items() if not k.startswith('_')} for s in self.services.values()]
+        for service in services:
+            service['outage_intervals'] = _json(service['outage_intervals'])
         with (directory / 'observed_services.csv').open('w', newline='') as stream:
             writer = csv.DictWriter(stream, fieldnames=list(services[0]) if services else ['v_net_id'])
             writer.writeheader()

@@ -47,6 +47,14 @@ live_failures:
   initial_state: all_up  # alternatively stationary; recorded with every result
   event_limit: 1000000  # abort rather than silently truncate a trajectory
 
+# Contract metadata only: no traffic generation, reward or observation changes.
+outage_timeout:
+  enabled: false
+  distribution: categorical
+  thresholds: [5.0, 10.0, 20.0]  # simulation time units
+  probabilities: [0.3333333333333333, 0.3333333333333333, 0.3333333333333333]
+  seed_offset: 2000003
+
 # For VNE Solver
 solver:
   solver_name: 'ppo_dual_gat+'

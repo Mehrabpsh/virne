@@ -182,6 +182,10 @@ class VirtualNetworkRequestSimulator(object):
         if sla.get('enabled', False):
             from virne.reliability.model import DiscreteRequestSLAModel
             DiscreteRequestSLAModel(sla).assign(self.v_nets, seed=self.sla_seed)
+        timeout = self.v_sim_setting.get('outage_timeout') or {}
+        if timeout.get('enabled', False):
+            from virne.reliability.outage_timeout import assign_thresholds
+            assign_thresholds(self.v_nets, timeout, self.sla_seed)
         return self.v_nets
 
     def _renew_events(self):

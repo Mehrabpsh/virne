@@ -8,6 +8,7 @@ import pandas as pd
 import yaml
 from scripts.thesis.experiments.common import write_json
 from .aggregate import mode_groups, mode_metrics
+from .timeout_economics import DESCRIPTION as TIMEOUT_DESCRIPTION, METRICS as TIMEOUT_METRICS
 
 STATS='''For learned methods, average each metric across evaluation seeds within each trained model,
 then average those model means. train_std is sample SD (ddof=1) across model means.
@@ -78,6 +79,9 @@ def run(bundle,resolved,summary,manifest,validation,*,sla_economic_beta=None):
     frame=economics['aggregate']
     metrics=list(resolved['experiment']['metrics'])
     if PRIMARY+'_mean' in frame and PRIMARY not in metrics:metrics.append(PRIMARY)
+    for metric in TIMEOUT_METRICS:
+        if metric+'_mean' in frame and frame[metric+'_mean'].notna().any() and metric not in metrics:
+            metrics.append(metric)
     table=''
     for mode,group in mode_groups(frame):
         active_metrics=mode_metrics(metrics,mode)
@@ -116,6 +120,10 @@ def run(bundle,resolved,summary,manifest,validation,*,sla_economic_beta=None):
           '[per-service payment audit](sla_economics_services.csv.gz), [calculation provenance](sla_economics_provenance.json). '
           'These report-derived outputs leave the frozen records, configs and original aggregates unchanged.\n\n'
           +payment_table+
+          '### Continuous-outage threshold and combined payment (live only)\n\n'+TIMEOUT_DESCRIPTION+'\n\n'
+          'Contract settings:\n\n```yaml\n'+yaml.safe_dump({
+              'outage_timeout':resolved['experiment'].get('environment',{}).get('outage_timeout',{'enabled':False}),
+              'outage_timeout_penalty_fraction':economics['timeout_penalty']},sort_keys=False)+'```\n\n'+
           'Virne Counter definitions are retained, including average R2C over all arrivals. SLA means use accepted services; '
           'SLA service rate uses all arrivals. Baseline reliability/SLA remain disabled in the solver; recorded mappings '
           'are assessed post hoc in the common world using the frozen evaluator. The configurable assessment_beta is '
@@ -140,6 +148,7 @@ def run(bundle,resolved,summary,manifest,validation,*,sla_economic_beta=None):
     write_json(out/'experiment_report.json',{'hardware':hardware,'execution_summary':summary,'resolved_config':resolved,
                'manifest':manifest,'validation':validation,'statistics_semantics':STATS,'results':frame.to_dict('records'),
                'sla_economics':{'beta':economics['beta'],'definition':DESCRIPTION,'computed_evaluations':economics['completed'],
+                                'timeout_definition':TIMEOUT_DESCRIPTION,'outage_timeout_penalty_fraction':economics['timeout_penalty'],
                                 'missing_inputs':economics['missing'],'provenance':'sla_economics_provenance.json'}})
 
 
@@ -236,7 +245,10 @@ def render_html(bundle,resolved,summary,manifest,validation=None,*,economics=Non
                  (pd.api.types.is_numeric_dtype(observations[c]) and any(token in c for token in tokens))]
         return '<h3>Finalized per-run observations</h3>'+table(observations[columns]) if columns else ''
     section(5,'Economic Evaluation','<h3>SLA-adjusted Time R/C</h3><p>'+esc(DESCRIPTION)+'</p>'+
+        '<h3>Continuous-outage threshold and combined payment (live only)</h3><p>'+esc(TIMEOUT_DESCRIPTION)+'</p>'+
         dump({'common_payment_beta':economics['beta'],'computed_evaluations':economics['completed'],
+              'outage_timeout':resolved['experiment'].get('environment',{}).get('outage_timeout',{'enabled':False}),
+              'outage_timeout_penalty_fraction':economics['timeout_penalty'],
               'requested_evaluations':len(observations),'missing_inputs':economics['missing']})+
         '<p>Derived payment CSVs and provenance: '+', '.join(link(out/name) for name in
             ('sla_economics_per_run.csv','sla_economics_summary.csv','sla_economics_services.csv.gz','sla_economics_provenance.json')
@@ -254,8 +266,8 @@ def render_html(bundle,resolved,summary,manifest,validation=None,*,economics=Non
                    'All original departures are included. Observed availability is weighted by admitted service-time; '
                    'fulfilled service-time includes rejected requests in the denominator.</p>'+
                    dump(resolved['experiment']['protocol']['evaluation']['live_failures'])+
-                   metric_table(['observed','fulfilled','downtime','interrupted','component_failure','component_repair'])+
-                   finalized_runs(['observed','fulfilled','downtime','interrupted','component_failure','component_repair']))
+                   metric_table(['observed','fulfilled','downtime','interrupted','component_failure','component_repair','timeout','violation_count'])+
+                   finalized_runs(['observed','fulfilled','downtime','interrupted','component_failure','component_repair','timeout','violation_count']))
     section(6,'Reliability / SLA Evaluation',
         '<p>Predicted availability is analytic steady-state availability, not measured uptime. '
         'Conditional SLA metrics use accepted requests; all-arrival compliant service includes rejections. '

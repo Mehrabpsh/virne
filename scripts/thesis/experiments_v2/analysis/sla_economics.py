@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from scripts.thesis.experiments.common import write_json
+from . import timeout_economics
 
 PRIMARY = 'sla_adjusted_time_r2c_ratio'
 PREDICTED = 'predicted_sla_adjusted_time_r2c_ratio'
@@ -19,9 +20,9 @@ OBSERVED = 'observed_sla_adjusted_time_r2c_ratio'
 METRICS = (PRIMARY, PREDICTED, OBSERVED,
            'sla_adjusted_time_revenue', 'predicted_sla_adjusted_time_revenue',
            'observed_sla_adjusted_time_revenue', 'sla_nominal_time_revenue',
-           'sla_reserved_time_cost')
-OBSERVED_METRICS = (OBSERVED, 'observed_sla_adjusted_time_revenue')
-METADATA = ('sla_economic_beta', 'sla_economic_availability_basis')
+           'sla_reserved_time_cost', *timeout_economics.METRICS)
+OBSERVED_METRICS = (OBSERVED, 'observed_sla_adjusted_time_revenue', *timeout_economics.METRICS)
+METADATA = ('sla_economic_beta', 'sla_economic_availability_basis', 'outage_timeout_penalty_fraction')
 DESCRIPTION = (
     'SLA-adjusted Time R/C = sum(R_i L_i exp(-beta s_i)) / sum(C_i L_i), '
     'where s_i = max(0, (SLA_i - A_i)/(1 - SLA_i)). Meeting SLA receives full nominal payment. '
@@ -71,9 +72,14 @@ def _finite(values, name):
     return values
 
 
-def calculate(arrivals, beta, *, mode='failure_free', observed=None):
+def calculate(arrivals, beta, *, mode='failure_free', observed=None, timeout_settings=None,
+              timeout_penalty_fraction=0.05):
     """Return run totals and admitted-service audit rows using a common payment law."""
     payment_beta({'experiment': {'reporting': {'sla_economic_beta': beta}}})
+    from virne.reliability.outage_timeout import validate_settings
+    timeout_settings = validate_settings(timeout_settings or {})
+    timeout_economics.validate_penalty(timeout_penalty_fraction)
+    timeout_values = {metric: None for metric in timeout_economics.METRICS}
     if mode not in ('failure_free', 'live_failures'):
         raise ValueError(f'Unknown SLA economic evaluation mode: {mode}')
     required = {'v_net_id', 'result', 'v_net_lifetime', 'v_net_revenue', 'v_net_cost',
@@ -137,6 +143,9 @@ def calculate(arrivals, beta, *, mode='failure_free', observed=None):
         audit['downtime'] = downtime
         audit['observed_availability'] = availability
         observed_revenue = payment(availability, 'observed')
+        if timeout_settings['enabled']:
+            timeout_values = timeout_economics.calculate(audit, services, obs, timeout_settings,
+                                                         timeout_penalty_fraction, len(arrivals))
     cost = math.fsum(audit.reserved_time_cost)
     nominal = math.fsum(audit.nominal_time_revenue)
     primary_revenue = observed_revenue if mode == 'live_failures' else predicted_revenue
@@ -147,26 +156,30 @@ def calculate(arrivals, beta, *, mode='failure_free', observed=None):
               'observed_sla_adjusted_time_revenue': observed_revenue,
               'sla_nominal_time_revenue': nominal, 'sla_reserved_time_cost': cost,
               'sla_economic_beta': float(beta),
-              'sla_economic_availability_basis': 'observed' if mode == 'live_failures' else 'predicted'}
+              'sla_economic_availability_basis': 'observed' if mode == 'live_failures' else 'predicted',
+              'outage_timeout_penalty_fraction': float(timeout_penalty_fraction), **timeout_values}
     return values, audit.reset_index()
 
 
-def assess_job(bundle, job, beta):
+def assess_job(bundle, job, beta, timeout_penalty_fraction=0.05):
     directory = job_directory(bundle, job)
     path = directory / 'assessment_arrivals.csv'
-    columns = ['v_net_id', 'result', 'v_net_lifetime', 'v_net_revenue', 'v_net_cost',
-               'availability_requirement', 'delivered_availability']
-    arrivals = pd.read_csv(path, usecols=columns)
+    arrivals = pd.read_csv(path)
+    import yaml
+    config_path = directory / 'config.yaml'
+    config = yaml.safe_load(config_path.read_text()) if config_path.is_file() else {}
     mode = job.get('evaluation_mode')
     if not mode:
-        import yaml
-        config = yaml.safe_load((directory / 'config.yaml').read_text())
+        if not config:raise FileNotFoundError(config_path)
         mode = 'live_failures' if config.get('live_failures', {}).get('enabled', False) else 'failure_free'
     observed_path = directory / 'observed_services.csv'
     observed = pd.read_csv(observed_path) if mode == 'live_failures' else None
-    values, services = calculate(arrivals, beta, mode=mode, observed=observed)
+    values, services = calculate(arrivals, beta, mode=mode, observed=observed,
+                                timeout_settings=config.get('outage_timeout', {}),
+                                timeout_penalty_fraction=timeout_penalty_fraction)
     hashes = {str(p.relative_to(directory)): hashlib.sha256(p.read_bytes()).hexdigest()
               for p in ([path, observed_path] if mode == 'live_failures' else [path])}
+    if config_path.is_file():hashes['config.yaml'] = hashlib.sha256(config_path.read_bytes()).hexdigest()
     return values, services, hashes
 
 
@@ -175,6 +188,7 @@ def prepare_report(bundle, resolved, manifest, *, beta_override=None):
     from .aggregate import tables, paired_differences, paired_modes
     bundle = Path(bundle)
     beta, beta_source = payment_beta(resolved, beta_override)
+    timeout_penalty = resolved['experiment']['reporting'].get('outage_timeout_penalty_fraction', 0.05)
     raw_path = bundle / 'aggregated/results_long.csv'
     frame = pd.read_csv(raw_path) if raw_path.is_file() else pd.DataFrame()
     aggregate_path = bundle / 'aggregated/results_summary.csv'
@@ -184,11 +198,12 @@ def prepare_report(bundle, resolved, manifest, *, beta_override=None):
     for index, row in frame.iterrows():
         job = jobs.get(row.run_id, row.to_dict())
         try:
-            values, services, hashes = assess_job(bundle, job, beta)
+            values, services, hashes = assess_job(bundle, job, beta, timeout_penalty)
         except FileNotFoundError as exc:
             missing.append({'run_id': row.run_id, 'reason': str(exc)})
             values = {key: None for key in METRICS}
             values.update(sla_economic_beta=beta, sla_economic_availability_basis='unavailable')
+            values['outage_timeout_penalty_fraction']=timeout_penalty
         else:
             # Independently check that the new payment denominator is the old ledger.
             for key, reference in [('sla_reserved_time_cost', 'total_time_cost'),
@@ -203,12 +218,12 @@ def prepare_report(bundle, resolved, manifest, *, beta_override=None):
             audits.append(services)
         for key, value in values.items():
             frame.loc[index, key] = value
-    data = {'observations': frame, 'aggregate': aggregate, 'beta': beta,
+    data = {'observations': frame, 'aggregate': aggregate, 'beta': beta, 'timeout_penalty': timeout_penalty,
             'completed': len(completed), 'missing': missing}
     out = bundle / 'reports'
     out.mkdir(exist_ok=True)
     if len(frame):
-        active = list(dict.fromkeys([*resolved['experiment']['metrics'], PRIMARY]))
+        active = list(dict.fromkeys([*resolved['experiment']['metrics'], PRIMARY, *timeout_economics.METRICS]))
         # Missing legacy inputs stay explicit null, never inferred as full payment.
         for metric in METRICS:frame[metric] = pd.to_numeric(frame[metric], errors='raise')
         by_train, by_eval, aggregate = tables(frame, active)
@@ -223,10 +238,13 @@ def prepare_report(bundle, resolved, manifest, *, beta_override=None):
         if audits:
             pd.concat(audits, ignore_index=True).to_csv(out / 'sla_economics_services.csv.gz', index=False, compression='gzip')
     write_json(out / 'sla_economics_provenance.json', {
-        'version': 1, 'generated_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        'version': 2, 'generated_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
         'beta': beta, 'beta_source': beta_source, 'definition': DESCRIPTION,
+        'outage_timeout_penalty_fraction': timeout_penalty, 'timeout_definition': timeout_economics.DESCRIPTION,
+        'timeout_settings': resolved['experiment'].get('environment', {}).get('outage_timeout', {'enabled': False}),
         'source_experiment_commit': (bundle / 'source_commit.txt').read_text().strip() if (bundle / 'source_commit.txt').is_file() else None,
         'assessment_source_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        'timeout_assessment_source_sha256': hashlib.sha256(Path(timeout_economics.__file__).read_bytes()).hexdigest(),
         'original_results_long_sha256': hashlib.sha256(raw_path.read_bytes()).hexdigest() if raw_path.is_file() else None,
         'evaluations_requested': len(frame), 'evaluations_computed': len(completed),
         'missing_inputs': missing, 'input_sha256': inputs,
@@ -264,13 +282,31 @@ def plot_report(bundle, resolved, data):
         for extension in resolved['experiment']['reporting']['formats']:
             fig.savefig(out / f'{mode + "__" if mode else ""}{PRIMARY}.{extension}', bbox_inches='tight', dpi=180)
         plt.close(fig)
+    # The combined contract has no failure-free observation or cross-mode delta.
+    metric = timeout_economics.COMBINED
+    for mode, group in mode_groups(data['aggregate']):
+        if mode != 'live_failures' or metric + '_mean' not in group or not group[metric + '_mean'].notna().any():
+            continue
+        fig, ax = plt.subplots(figsize=(11, 6))
+        x = np.arange(len(group))
+        ax.bar(x - .2, group[OBSERVED + '_mean'], .4, label='Availability adjustment only')
+        ax.bar(x + .2, group[metric + '_mean'], .4, label='Availability + outage timeout')
+        ax.set_xticks(x, group.label, rotation=35, ha='right')
+        ax.set_ylabel('Time R/C')
+        ax.set_title(f'Live failure/repair: common beta = {data["beta"]:.8g}; rho = {data["timeout_penalty"]:.8g}')
+        ax.legend();ax.grid(axis='y', alpha=.2);ax.set_axisbelow(True)
+        fig.tight_layout()
+        for extension in resolved['experiment']['reporting']['formats']:
+            fig.savefig(out / f'live_failures__{metric}.{extension}', bbox_inches='tight', dpi=180)
+        plt.close(fig)
 
 
 def comparison_table(data):
     """Small reader-facing comparison, alongside the complete machine tables."""
     frame = data['aggregate']
     names = {'label': 'Method', 'long_term_time_r2c_ratio_mean': 'Raw Time R/C',
-             PRIMARY + '_mean': 'SLA-adjusted Time R/C', PRIMARY + '_count': 'Measured runs'}
+             PRIMARY + '_mean': 'SLA-adjusted Time R/C', PRIMARY + '_count': 'Measured runs',
+             timeout_economics.COMBINED + '_mean': 'SLA + timeout adjusted Time R/C'}
     columns = [c for c in ['evaluation_mode', *names] if c in frame]
     if PRIMARY + '_mean' not in columns:
         return pd.DataFrame()

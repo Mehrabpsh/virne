@@ -5,7 +5,7 @@ import numpy as np
 from omegaconf import OmegaConf
 from .schema import ConfigError, get_path, keys, positive, require, set_path
 
-PROTECTED=('p_net_setting','v_sim_setting','reliability','sla')
+PROTECTED=('p_net_setting','v_sim_setting','reliability','sla','outage_timeout')
 OWNED=('experiment','simulation','hydra','system','live_failures','solver.solver_name','solver.pretrained_model_path',
        'solver.pretrained_subsolver_model_path','training.num_train_epochs','training.seed','training.use_cuda',
        'training.num_workers','training.if_use_random_training_seed','training.distributed_training',
@@ -80,6 +80,7 @@ def common_environment(base, environment):
     sla=environment['sla']
     keys(sla,['levels','probabilities','assignment','values'],'environment.sla')
     config['sla'].update(copy.deepcopy(sla))
+    config['outage_timeout'].update(copy.deepcopy(environment.get('outage_timeout',{})))
     config['reliability']['enabled']=True;config['sla']['enabled']=True
     return config
 
@@ -150,6 +151,8 @@ def validate_virne(config):
     cfg=OmegaConf.create(config)
     try:
         validate_reliability_config(cfg)
+        from virne.reliability.outage_timeout import validate_settings as validate_timeout
+        validate_timeout(cfg.outage_timeout)
         from virne.solver.learning.rl_core.ppo_stability import validate_settings as validate_ppo_stability
         validate_ppo_stability(cfg)
         require(cfg.nn.get('actor_dtype','float32') in ('float32','float64'),

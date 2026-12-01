@@ -42,6 +42,14 @@ def add_simulation_into_config(config: DictConfig):
             config.v_sim_setting.sla = config.sla
         elif 'sla' in config:
             config.v_sim_setting.pop('sla', None)
+        timeout = config.get('outage_timeout', {})
+        if timeout:
+            from virne.reliability.outage_timeout import validate_settings
+            validate_settings(timeout)
+        if timeout.get('enabled', False):
+            config.v_sim_setting.outage_timeout = timeout
+        else:
+            config.v_sim_setting.pop('outage_timeout', None)
         # Update simulation settings
         config.simulation.p_net_dataset_dir = get_p_net_dataset_dir_from_setting(config.p_net_setting, config.experiment.seed)
         config.simulation.v_nets_dataset_dir = get_v_nets_dataset_dir_from_setting(config.v_sim_setting, config.experiment.seed)

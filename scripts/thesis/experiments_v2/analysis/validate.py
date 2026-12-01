@@ -39,6 +39,10 @@ def mode_errors(resolved,job,config,audit):
     expected_live=job['phase']=='eval' and job.get('evaluation_mode','failure_free')=='live_failures'
     if bool(config.get('live_failures',{}).get('enabled',False))!=expected_live:
         errors.append(f'{job["run_id"]}: live failure mode differs from planned evaluation')
+    from virne.reliability.outage_timeout import validate_settings as timeout_settings
+    expected_timeout=resolved.get('resolved_environment',{}).get('outage_timeout',{})
+    if timeout_settings(config.get('outage_timeout',{}))!=timeout_settings(expected_timeout):
+        errors.append(f'{job["run_id"]}: outage timeout contract differs from protected environment')
     return errors
 
 
